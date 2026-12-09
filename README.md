@@ -15,7 +15,7 @@ https://book.getfoundry.sh/
 
 ## Usage
 
-The [protocol design](PROTOCOL_DESIGN.md) describes the intended option book, provider pool, collateral, and exercise flows alongside the current implementation boundary.
+The [protocol design](PROTOCOL_DESIGN.md) describes the intended option book, provider pool, premium custody, and exercise flows alongside the current implementation boundary.
 
 ### Build
 
@@ -29,11 +29,21 @@ $ forge build
 $ forge test
 ```
 
-Run the issue, transfer, exercise, and expiry scenarios on Foundry's local EVM:
+Run the provider/buyer examples locally with mock USDC. These commands simulate
+transactions without broadcasting them:
 
 ```shell
-$ forge test --match-contract ComputeOptionScenarioTest -vv
+$ make scenario-exercise
+$ make scenario-expire
 ```
+
+Run both with `make scenarios`. The equivalent direct Forge command is:
+
+```shell
+$ forge script script/ComputeOptionScenario.s.sol:ExerciseOptionScript --offline -vv
+```
+
+Replace `ExerciseOptionScript` with `ExpireOptionScript` for the other path.
 
 ### Format
 
@@ -66,54 +76,93 @@ $ anvil
 
 ### Deploy
 
-Deploy `ComputeOptionRegistry` to an already running local Anvil node:
+Deploy mock USDC, `ComputeOptionRegistry`, and its shared vault to an already
+running default Anvil node:
 
 ```shell
-$ make deploy USDC_ADDRESS=0xYourChainsUsdcAddress
+$ make deploy
 ```
 
 This uses `http://127.0.0.1:8545` and Anvil's first default unlocked account.
-It broadcasts the deployment transaction without starting Anvil.
-Override the endpoint or unlocked sender when needed:
+The script prints the addresses of all three contracts. The mock USDC has a
+public `mint(address,uint256)` function for local testing. The registry deploys
+the vault during construction, so there is no separate vault transaction.
+It broadcasts the deployments without starting Anvil. Use an existing USDC
+contract by setting `USDC_ADDRESS`:
 
 ```shell
 $ make deploy RPC_URL=http://127.0.0.1:9545 DEPLOYER=0xYourUnlockedAccount USDC_ADDRESS=0xYourChainsUsdcAddress
 ```
 
-The registry is deployed with a chain-specific USDC contract address. Its
-`createOption(grade, expiry, strikePrices, metadataURI)` deploys
-one option contract per grade and weekly expiry for the RTX 5090 desktop with
-32 GB VRAM. Expiry must be the next Monday at 00:00 UTC. Contracts for different
-grades can coexist, but the same grade cannot be created again until its current
-contract expires. Look up a contract with `optionForWeek(grade, expiry)`.
+`USDC_ADDRESS` is required on chains other than default Anvil chain ID 31337.
 
-Each contract has 168 hourly columns for the week after expiry and one row per
-strike price supplied at creation. Strike prices must be positive, unique, and
-in ascending order, expressed in USDC base units. Token IDs use
-`strikeIndex * 168 + hourIndex`; five strikes create 840 IDs.
-`slotStart(id)` and `slotEnd(id)` calculate the UTC service window, and
-`strikePrice(id)` returns the strike. `paymentToken()` returns the registry's
-fixed USDC address.
+For commands to create a market, mint, transfer, exercise, and inspect balances
+on Anvil, see [ANVIL_INTERACTIONS.md](ANVIL_INTERACTIONS.md).
 
-Option premiums are bids and asks in a future order book. They can differ
-between orders for the same token ID and are not stored as fixed token terms.
-The registry deploys a shared USDC collateral vault. Providers approve USDC to
-the vault, deposit it, and call `mintOptions(id, units, bondPerUnit)` on a market.
-Minting locks `units * bondPerUnit` from their free vault balance; a mint with
-insufficient free collateral reverts. A holder can call `exercise(id)` before
-expiry to burn one option, pay its strike in USDC, and receive a claim assigned
-to a provider position. The market holds the strike. After expiry,
-`releaseExpiredPosition(positionId)` releases only collateral for units that
-were never assigned. Matching an ask price to the committed bond and
-delivery settlement remain to be designed. **Do not use real funds yet:**
-there is no way to settle a claim, pay out or refund its strike, or release
-its assigned provider collateral.
+The registry is deployed with a chain-specific USDC address. Version 10 uses
+`createOption(grade, expiry, slotStarts, metadataURI)`: creation defines the GPU
+configuration (currently RTX 5090 desktop, 32 GB VRAM), grade, shared exercise
+deadline, and hourly delivery schedule. It does not set strikes or premiums.
+The nonempty schedule must be increasing, nonoverlapping, and after expiry.
+Exact grade/expiry/schedule terms identify one market, irrespective of later pricing.
 
-`metadataURI` is the ERC-1155 URI for display data, such as a hosted or IPFS
-JSON file containing a name, description, and image. The `{id}` placeholder is
-replaced by ERC-1155 clients. The GPU configuration, grade, expiry, service
-hours and strike prices remain on-chain. Grade requirements, physical GPU
-capacity checks, the order book, and settlement are not implemented yet.
+Providers call `mintOptions(slotIndex, strike, premium, units, akashProviderAddress)`.
+Each mint position stores its public Akash provider address. Exercise claims
+store the assigned position ID and copy its Akash provider address. Minting locks
+`premium * units` from the provider's deposited vault balance. There is no separate
+bond input. A 0.50 USDC premium and five units require 2.50 USDC collateral.
+Insufficient available balance reverts the mint atomically. The frontend displays
+required collateral, available balance, and the missing amount before minting.
+
+Providers use `Vault.deposit` and `withdraw` for available balances. Each
+retired unit moves its mint-time premium from locked to available collateral.
+Buyer payments go through the order book to the seller; they do not fund mint
+collateral. Changing ask prices, transfers and resales leave existing locks unchanged.
+
+A distinct `(hour, strike)` gets an internal ERC-1155 ID within the same market.
+The mint returns `(tokenId, positionId)`; `offerFor(slotIndex, strike)` looks up
+an existing ID. Repeating an hour/strike reuses that ID, even at a different
+premium. A new strike creates another ID without changing old balances, orders,
+provider positions, or exercise terms. `seriesCount()` reports the number of
+minted hour/strike offers for order book compatibility; it is not the slot count.
+`slotStartAt(index)` reads a scheduled hour before minting, while `slotStart(id)`,
+`slotEnd(id)`, `slotIndexOf(id)` and `strikePrice(id)` inspect minted offers.
+
+A version-6 order book accepts markets with no minted offers. Newly minted offers
+are announced by their market through `registerOffer`, which assigns a default
+tick of one USDC base unit and minimum quantity 1. Providers can immediately list
+new strikes without owning the book. Markets registered after minting can have
+existing offers configured by the book owner using `setTokenIdInfos`.
+
+Before the shared deadline, call `exercise(tokenId, akashTenantAddress)` on
+the market. A completed primary order book fill adds the sold quantity to the
+delivery queue for that hour and strike. A resale or direct transfer carries
+the existing exercise balance. Unsold inventory stays in the provider wallet
+or order book escrow and can be burned by the provider after withdrawal from
+escrow. A seller with purchased and unsold units lists purchased units first.
+Exercise burns one purchased unit, escrows its strike, and assigns the oldest
+available sold unit in the queue. `claims(claimId)`
+returns the exerciser's Akash address and the assigned mint position's Akash
+provider address. Claim IDs are unique across markets in one registry.
+`claimMarket(claimId)` returns the market that stores the claim.
+The assigned unit's collateral remains locked until the exerciser calls
+`confirmDelivery(claimId)` on the market after the delivery slot ends. This
+credits the provider's available vault balance and pays the escrowed strike
+to the provider. A claim can be confirmed once.
+
+A holder can call `burnOptions(market, tokenId, quantity)` on the registry to
+retire held options without exercising. Each burn releases the collateral
+backing that quantity. Burns use the holder's own unsold units first, then
+consume purchased units and their backing from the sold-unit queue. Collateral
+for already exercised units is held separately through their claims.
+
+Expiry alone does not release collateral. Delivery confirmation is the
+exerciser's acknowledgment. The contracts do not verify GPU availability or
+resolve failed or disputed deliveries.
+
+**Redeploy the registry and order book after this API change.** The app uses
+registry and market version 10 with order book version 6. The book deployment
+script accepts the new registry.
 
 ### Cast
 

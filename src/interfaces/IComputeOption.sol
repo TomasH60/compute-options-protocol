@@ -3,36 +3,29 @@ pragma solidity ^0.8.24;
 
 import {IERC1155MetadataURI} from "@openzeppelin/contracts/token/ERC1155/extensions/IERC1155MetadataURI.sol";
 
+interface IOptionSaleSettlement {
+    function escrowOptions(address seller, uint256 tokenId, uint256 units) external returns (uint256 primaryUnits);
+
+    function activateOptions(address seller, uint256 tokenId, uint256 units) external;
+
+    function releaseOptions(address recipient, uint256 tokenId, uint256 units, uint256 primaryUnits) external;
+}
+
 /**
  * @title IComputeOption
- * @notice Interface for a weekly RTX 5090 option grid indexed by strike and delivery hour.
+ * @notice Interface for an RTX 5090 option market with immutable hour/strike offers priced at minting.
  */
-interface IComputeOption is IERC1155MetadataURI {
+interface IComputeOption is IERC1155MetadataURI, IOptionSaleSettlement {
     enum Grade {
         A,
         B,
         C
     }
 
-    error InvalidStrikePrices();
-    error InvalidTokenId(uint256 tokenId);
-    error InvalidStrikeIndex(uint256 strikeIndex);
-    error InvalidHourIndex(uint256 hourIndex);
-    error InvalidMintTerms();
-    error OptionExpired();
-    error OptionNotExpired();
-    error PositionNotFound(uint256 positionId);
-    error PositionAlreadyReleased(uint256 positionId);
-    error NoProviderPosition(uint256 tokenId);
-
     event OptionsMinted(
-        uint256 indexed positionId,
-        address indexed provider,
-        uint256 indexed tokenId,
-        uint256 units,
-        uint256 bondPerUnit
+        uint256 indexed positionId, address indexed provider, uint256 indexed tokenId, uint256 units, uint256 premium
     );
-    event ExpiredPositionReleased(uint256 indexed positionId, address indexed provider);
+    event OfferCreated(uint256 indexed tokenId, uint256 indexed slotIndex, uint256 strike);
     event OptionExercised(
         uint256 indexed claimId, uint256 indexed tokenId, address indexed exerciser, address provider
     );
@@ -53,17 +46,17 @@ interface IComputeOption is IERC1155MetadataURI {
     function slotDuration() external pure returns (uint256);
 
     /**
-     * @notice Returns the number of hourly slots in the delivery week.
+     * @notice Returns the number of scheduled hourly delivery slots.
      */
-    function slotCount() external pure returns (uint256);
+    function slotCount() external view returns (uint256);
 
     /**
-     * @notice Returns the number of strike rows in the option grid.
+     * @notice Identifies the market API version.
      */
-    function strikeCount() external view returns (uint256);
+    function marketVersion() external pure returns (uint256);
 
     /**
-     * @notice Returns the number of option series across all strikes and hours.
+     * @notice Returns the number of distinct hour/strike offers minted so far.
      */
     function seriesCount() external view returns (uint256);
 
@@ -73,12 +66,12 @@ interface IComputeOption is IERC1155MetadataURI {
     function grade() external view returns (Grade);
 
     /**
-     * @notice Returns the exercise expiry, which is the start of the delivery week.
+     * @notice Returns the shared exercise expiry before all delivery slots.
      */
     function expiry() external view returns (uint64);
 
     /**
-     * @notice Returns the account that created the weekly option grid.
+     * @notice Returns the account that created this option market.
      */
     function creator() external view returns (address);
 
@@ -88,14 +81,17 @@ interface IComputeOption is IERC1155MetadataURI {
     function paymentToken() external view returns (address);
 
     /**
-     * @notice Returns the vault that holds provider collateral for this market.
+     * @notice Returns the vault that holds provider collateral determined by mint-time premiums for this market.
      */
-    function collateralVault() external view returns (address);
+    function premiumVault() external view returns (address);
 
     /**
      * @notice Returns the most recently allocated provider position ID.
      */
     function nextPositionId() external view returns (uint256);
+
+    /// @notice Number of units acquired through a completed sale that the holder can exercise.
+    function exercisableBalanceOf(address holder, uint256 tokenId) external view returns (uint256);
 
     /**
      * @notice Returns the provider obligation backing a mint position.
@@ -107,38 +103,31 @@ interface IComputeOption is IERC1155MetadataURI {
             address provider,
             uint256 tokenId,
             uint256 units,
-            uint256 bondPerUnit,
+            uint256 initialPremium,
             uint256 assignedUnits,
-            bool released
+            string memory akashProviderAddress
         );
 
     /**
-     * @notice Returns the most recently allocated exercise claim ID.
-     */
-    function nextClaimId() external view returns (uint256);
-
-    /**
-     * @notice Returns the provider assignment and held strike for an exercised option.
+     * @notice Returns the provider assignment, held strike, and both Akash addresses for an exercised option.
      */
     function claims(uint256 claimId)
         external
         view
-        returns (address exerciser, address provider, uint256 tokenId, uint256 positionId, uint256 strike);
-
-    /**
-     * @notice Returns the strike price in USDC base units for a strike row.
-     */
-    function strikePriceAt(uint256 strikeIndex) external view returns (uint256);
+        returns (
+            address exerciser,
+            address provider,
+            uint256 tokenId,
+            uint256 positionId,
+            uint256 strike,
+            string memory akashTenantAddress,
+            string memory akashProviderAddress
+        );
 
     /**
      * @notice Returns the strike price in USDC base units for a token ID.
      */
     function strikePrice(uint256 tokenId) external view returns (uint256);
-
-    /**
-     * @notice Returns the token ID at a strike row and hourly slot column.
-     */
-    function tokenIdFor(uint256 strikeIndex, uint256 hourIndex) external view returns (uint256);
 
     /**
      * @notice Returns the UTC start of the given hourly slot.
@@ -151,29 +140,42 @@ interface IComputeOption is IERC1155MetadataURI {
     function slotEnd(uint256 tokenId) external view returns (uint256);
 
     /**
-     * @notice Returns the UTC end of the delivery week.
+     * @notice Returns the UTC end of the final scheduled delivery slot.
      */
     function deliveryEnd() external view returns (uint256);
 
-    /**
-     * @notice Mints options after locking the provider's USDC bond in the vault.
-     * @param tokenId Strike-row and hour-column option ID.
-     * @param units Number of option units to mint.
-     * @param bondPerUnit USDC base units locked for each minted option.
-     * @return positionId Provider position that backs these units.
-     */
-    function mintOptions(uint256 tokenId, uint256 units, uint256 bondPerUnit) external returns (uint256 positionId);
+    /// @notice Returns the start of a scheduled slot before any options have been minted.
+    function slotStartAt(uint256 slotIndex) external view returns (uint256);
+
+    /// @notice Returns the delivery slot backing an existing offer.
+    function slotIndexOf(uint256 tokenId) external view returns (uint256);
+
+    /// @notice Looks up an existing hour/strike offer without creating it.
+    function offerFor(uint256 slotIndex, uint256 strike) external view returns (bool exists, uint256 tokenId);
 
     /**
-     * @notice Burns one option, holds its USDC strike, and assigns an unclaimed provider position.
-     * @param tokenId Option series to exercise before expiry.
-     * @return claimId Exercise claim ID.
+     * @notice Mints options with a fixed strike and a provider's initial sale premium.
+     * @param slotIndex Scheduled delivery hour.
+     * @param strike Exercise price per option; later mints cannot alter existing balances' terms.
+     * @param premium Premium per option; units times this amount is locked from the provider vault balance. Actual sales use order book prices.
+     * @param units Number of matching configurations offered in parallel during this hour.
+     * @param akashProviderAddress Public address of the Akash provider for this mint position.
+     * @return tokenId Internal identifier for this hour/strike offer, reused for identical terms.
+     * @return positionId Provider obligation backing this mint.
      */
-    function exercise(uint256 tokenId) external returns (uint256 claimId);
+    function mintOptions(
+        uint256 slotIndex,
+        uint256 strike,
+        uint256 premium,
+        uint256 units,
+        string calldata akashProviderAddress
+    ) external returns (uint256 tokenId, uint256 positionId);
 
     /**
-     * @notice Releases the unassigned part of a mint position's bond after option expiry.
-     * @param positionId Provider position to release.
+     * @notice Burns one purchased option, holds its USDC strike, and assigns an unclaimed sold unit.
+     * @param tokenId Hourly slot to exercise before its deadline.
+     * @param akashTenantAddress Public Akash wallet address for the deployment.
+     * @return claimId Exercise claim ID unique across the registry's markets.
      */
-    function releaseExpiredPosition(uint256 positionId) external;
+    function exercise(uint256 tokenId, string calldata akashTenantAddress) external returns (uint256 claimId);
 }
