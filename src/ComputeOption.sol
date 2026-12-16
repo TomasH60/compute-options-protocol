@@ -7,6 +7,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IComputeOption, IOptionSaleSettlement} from "./interfaces/IComputeOption.sol";
 import {IVault} from "./interfaces/IVault.sol";
 import "./Errors.sol" as Errors;
@@ -15,6 +16,8 @@ import {IGlobalOrderBook} from "./interfaces/IGlobalOrderBook.sol";
 interface IOptionRegistry {
     function orderBook() external view returns (address);
     function allocateClaimId() external returns (uint256 claimId);
+    function reserveDeployment(uint256 claimId, bytes32 network, string calldata tenant, uint64 dseq, uint32 gseq)
+        external;
 }
 
 /**
@@ -32,6 +35,8 @@ contract ComputeOption is ERC1155, IComputeOption, ReentrancyGuard {
     string private constant GPU_MODEL = "NVIDIA GeForce RTX 5090 Desktop";
     uint16 private constant GPU_VRAM_GB = 32;
     uint256 private constant SLOT_DURATION = 1 hours;
+    uint256 private constant AKASH_REFERENCE_BLOCK_TIME = 6 seconds;
+    uint256 private constant AKASH_RATE_SCALE = 1e6;
 
     struct MintPosition {
         address provider;
@@ -50,6 +55,14 @@ contract ComputeOption is ERC1155, IComputeOption, ReentrancyGuard {
         uint256 strike;
         string akashTenantAddress;
         string akashProviderAddress;
+        uint256 akashRateScaled;
+    }
+
+    struct DeploymentBinding {
+        bytes32 network;
+        uint64 dseq;
+        uint32 gseq;
+        bytes32 manifestHash;
     }
 
     struct PositionQueue {
@@ -83,6 +96,7 @@ contract ComputeOption is ERC1155, IComputeOption, ReentrancyGuard {
     struct OptionTerms {
         uint256 slotIndex;
         uint256 strike;
+        uint256 akashRateScaled;
     }
 
     OptionTerms[] private _terms;
@@ -97,6 +111,7 @@ contract ComputeOption is ERC1155, IComputeOption, ReentrancyGuard {
     mapping(address holder => mapping(uint256 tokenId => uint256 units)) public override exercisableBalanceOf;
     mapping(uint256 positionId => uint256 units) public burnedUnits;
     mapping(uint256 claimId => bool confirmed) public deliveryConfirmed;
+    mapping(uint256 claimId => DeploymentBinding) public override deploymentBindings;
 
     /*//////////////////////////////////////////////////////////////
                                CONSTRUCTOR
@@ -181,7 +196,7 @@ contract ComputeOption is ERC1155, IComputeOption, ReentrancyGuard {
      * @inheritdoc IComputeOption
      */
     function marketVersion() external pure override returns (uint256) {
-        return 10;
+        return 12;
     }
 
     /**
@@ -232,6 +247,12 @@ contract ComputeOption is ERC1155, IComputeOption, ReentrancyGuard {
     function strikePrice(uint256 tokenId) external view override returns (uint256) {
         if (tokenId >= _terms.length) revert Errors.InvalidTokenId(tokenId);
         return _terms[tokenId].strike;
+    }
+
+    /// @inheritdoc IComputeOption
+    function akashRateScaled(uint256 tokenId) external view override returns (uint256) {
+        if (tokenId >= _terms.length) revert Errors.InvalidTokenId(tokenId);
+        return _terms[tokenId].akashRateScaled;
     }
 
     /// @inheritdoc IComputeOption
@@ -295,7 +316,9 @@ contract ComputeOption is ERC1155, IComputeOption, ReentrancyGuard {
         uint256 value = _offerIds[slotIndex][strike];
         if (value == 0) {
             tokenId = _terms.length;
-            _terms.push(OptionTerms({slotIndex: slotIndex, strike: strike}));
+            // At pricing parity, one USDC base unit corresponds to one uact.
+            uint256 rate = Math.mulDiv(strike, AKASH_RATE_SCALE, SLOT_DURATION / AKASH_REFERENCE_BLOCK_TIME);
+            _terms.push(OptionTerms({slotIndex: slotIndex, strike: strike, akashRateScaled: rate}));
             _offerIds[slotIndex][strike] = tokenId + 1;
             address book = IOptionRegistry(REGISTRY).orderBook();
             if (book != address(0)) IGlobalOrderBook(book).registerOffer(tokenId);
@@ -413,9 +436,56 @@ contract ComputeOption is ERC1155, IComputeOption, ReentrancyGuard {
             positionId: positionId,
             strike: strike,
             akashTenantAddress: akashTenantAddress,
-            akashProviderAddress: position.akashProviderAddress
+            akashProviderAddress: position.akashProviderAddress,
+            akashRateScaled: _terms[tokenId].akashRateScaled
         });
         emit OptionExercised(claimId, tokenId, msg.sender, position.provider);
+    }
+
+    /// @inheritdoc IComputeOption
+    function bindDeployment(uint256 claimId, bytes32 network, uint64 dseq, uint32 gseq, bytes32 manifestHash)
+        external
+        override
+        nonReentrant
+    {
+        Claim storage claim = claims[claimId];
+        if (claim.exerciser == address(0)) revert Errors.ClaimNotFound(claimId);
+        if (msg.sender != claim.exerciser) revert Errors.Unauthorized();
+        if (deploymentBindings[claimId].dseq != 0) revert Errors.DeploymentAlreadyBound();
+        if (block.timestamp >= slotStart(claim.tokenId)) revert Errors.DeploymentBindingTooLate();
+        if (!_isValidAkashNetwork(network) || dseq == 0 || gseq == 0 || manifestHash == bytes32(0)) {
+            revert Errors.InvalidDeploymentBinding();
+        }
+
+        IOptionRegistry(REGISTRY).reserveDeployment(claimId, network, claim.akashTenantAddress, dseq, gseq);
+        deploymentBindings[claimId] =
+            DeploymentBinding({network: network, dseq: dseq, gseq: gseq, manifestHash: manifestHash});
+        emit DeploymentBound(claimId, network, dseq, gseq, manifestHash);
+    }
+
+    function _isValidAkashNetwork(bytes32 network) private pure returns (bool) {
+        if (network[0] == 0 || network[31] != 0) return false;
+        bool padding;
+        for (uint256 i; i < 31; ++i) {
+            uint8 character = uint8(network[i]);
+            if (character == 0) {
+                padding = true;
+            } else if (
+                padding
+                    || !(character >= 48
+                        && character <= 57
+                        || character >= 65
+                        && character <= 90
+                        || character >= 97
+                        && character <= 122
+                        || character == 45
+                        || character == 46
+                        || character == 95)
+            ) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /// @notice Validate a canonical lowercase Bech32 Akash account address (20-byte payload).

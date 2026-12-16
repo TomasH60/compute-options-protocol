@@ -52,7 +52,7 @@ contract HourlySlotsTest is Test {
         assertEq(registry.optionCount(), 1);
         assertEq(market.slotCount(), 24);
         assertEq(market.seriesCount(), 0);
-        assertEq(market.marketVersion(), 10);
+        assertEq(market.marketVersion(), 12);
     }
 
     function testMintLocksPremiumTimesQuantityFromProvider() public {
@@ -103,8 +103,8 @@ contract HourlySlotsTest is Test {
         uint256 secondClaim = market.exercise(tokenId, AKASH_TENANT);
         vm.stopPrank();
 
-        (,,, uint256 firstAssignedPosition,,, string memory firstAddress) = market.claims(firstClaim);
-        (,,, uint256 secondAssignedPosition,,, string memory secondAddress) = market.claims(secondClaim);
+        (,,, uint256 firstAssignedPosition,,, string memory firstAddress,) = market.claims(firstClaim);
+        (,,, uint256 secondAssignedPosition,,, string memory secondAddress,) = market.claims(secondClaim);
         assertEq(firstAssignedPosition, firstPosition);
         assertEq(secondAssignedPosition, secondPosition);
         assertEq(firstAddress, AKASH_PROVIDER);
@@ -120,6 +120,46 @@ contract HourlySlotsTest is Test {
         assertEq(market.seriesCount(), 0);
         assertEq(vault.availableBalance(PROVIDER), 2_000_000);
         assertEq(vault.totalLockedPremiums(), 0);
+    }
+
+    function testBindingIsForTheExerciserAndOneClaimPerDeploymentGroup() public {
+        fund(2_000_000);
+        vm.startPrank(PROVIDER);
+        (uint256 tokenId,) = market.mintOptions(0, 1_000_000, 500_000, 3, AKASH_PROVIDER);
+        _fillSale(market, tokenId, 3);
+        vm.stopPrank();
+        usdc.mint(BUYER, 3_000_000);
+        vm.startPrank(BUYER);
+        usdc.approve(address(market), 3_000_000);
+        uint256 first = market.exercise(tokenId, AKASH_TENANT);
+        uint256 second = market.exercise(tokenId, AKASH_TENANT);
+        uint256 third = market.exercise(tokenId, AKASH_TENANT);
+        vm.stopPrank();
+
+        bytes32 network = "sandbox-2";
+        bytes32 hash = keccak256("manifest");
+        vm.prank(PROVIDER);
+        vm.expectRevert(Errors.Unauthorized.selector);
+        market.bindDeployment(first, network, 123, 1, hash);
+        vm.startPrank(BUYER);
+        vm.expectRevert(Errors.InvalidDeploymentBinding.selector);
+        market.bindDeployment(first, network, 123, 1, bytes32(0));
+        vm.warp(9_000);
+        market.bindDeployment(first, network, 123, 1, hash);
+        assertEq(registry.claimForDeployment(network, AKASH_TENANT, 123, 1), first);
+        (bytes32 boundNetwork, uint64 dseq, uint32 gseq, bytes32 boundHash) = market.deploymentBindings(first);
+        assertEq(boundNetwork, network);
+        assertEq(dseq, 123);
+        assertEq(gseq, 1);
+        assertEq(boundHash, hash);
+        vm.expectRevert(Errors.DeploymentAlreadyBound.selector);
+        market.bindDeployment(first, network, 124, 1, hash);
+        vm.expectRevert(Errors.DeploymentAlreadyBound.selector);
+        market.bindDeployment(second, network, 123, 1, hash);
+        vm.warp(10_000);
+        vm.expectRevert(Errors.DeploymentBindingTooLate.selector);
+        market.bindDeployment(third, network, 124, 1, hash);
+        vm.stopPrank();
     }
 
     function testWithdrawOnlyFreeBalanceAndExpiryDoesNotReleaseLocks() public {
@@ -142,32 +182,40 @@ contract HourlySlotsTest is Test {
         vm.startPrank(PROVIDER);
         (uint256 low, uint256 p1) = market.mintOptions(1, 1_000_000, 500_000, 5, AKASH_PROVIDER);
         (uint256 high, uint256 p2) = market.mintOptions(1, 2_000_000, 750_000, 2, AKASH_PROVIDER);
-        (uint256 reused, uint256 p3) = market.mintOptions(1, 1_000_000, 600_000, 1, AKASH_PROVIDER);
+        {
+            (uint256 reused, uint256 p3) = market.mintOptions(1, 1_000_000, 600_000, 1, AKASH_PROVIDER);
+            assertEq(low, reused);
+            (, uint256 l3) = vault.lockedPremiums(address(market), p3);
+            assertEq(l3, 600_000);
+        }
         _fillSale(market, low, 1);
         _fillSale(market, high, 1);
         vm.stopPrank();
-        assertEq(low, reused);
         assertEq(market.seriesCount(), 2);
-        (, uint256 l1) = vault.lockedPremiums(address(market), p1);
-        (, uint256 l2) = vault.lockedPremiums(address(market), p2);
-        (, uint256 l3) = vault.lockedPremiums(address(market), p3);
-        assertEq(l1, 2_500_000);
-        assertEq(l2, 1_500_000);
-        assertEq(l3, 600_000);
+        assertEq(market.akashRateScaled(low), 1_666_666_666);
+        assertEq(market.akashRateScaled(high), 3_333_333_333);
+        {
+            (, uint256 l1) = vault.lockedPremiums(address(market), p1);
+            (, uint256 l2) = vault.lockedPremiums(address(market), p2);
+            assertEq(l1, 2_500_000);
+            assertEq(l2, 1_500_000);
+        }
         usdc.mint(BUYER, 3_000_000);
         vm.startPrank(BUYER);
         usdc.approve(address(market), 3_000_000);
         uint256 claim = market.exercise(low, AKASH_TENANT);
-        (,,, uint256 position, uint256 strike, string memory tenant,) = market.claims(claim);
+        (,,, uint256 position, uint256 strike, string memory tenant,, uint256 rate) = market.claims(claim);
         assertEq(tenant, AKASH_TENANT);
         assertEq(position, p1);
         assertEq(strike, 1_000_000);
+        assertEq(rate, market.akashRateScaled(low));
         claim = market.exercise(high, AKASH_TENANT);
-        (,,, position, strike,,) = market.claims(claim);
+        (,,, position, strike,,, rate) = market.claims(claim);
         assertEq(position, p2);
         assertEq(strike, 2_000_000);
+        assertEq(rate, market.akashRateScaled(high));
         vm.stopPrank();
-        assertEq(vault.totalLockedPremiums(), l1 + l2 + l3);
+        assertEq(vault.totalLockedPremiums(), 4_600_000);
     }
 
     function testProviderAndTenantCanBurnOnlyTheirOwnHoldings() public {
@@ -317,7 +365,7 @@ contract HourlySlotsTest is Test {
         assertEq(registry.claimMarket(firstClaim), address(market));
         assertEq(registry.claimMarket(secondClaim), address(secondMarket));
         assertEq(registry.claimCount(), 2);
-        (address exerciser, address provider,,,,,) = secondMarket.claims(secondClaim);
+        (address exerciser, address provider,,,,,,) = secondMarket.claims(secondClaim);
         assertEq(exerciser, BUYER);
         assertEq(provider, PROVIDER);
     }

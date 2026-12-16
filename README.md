@@ -126,7 +126,15 @@ premium. A new strike creates another ID without changing old balances, orders,
 provider positions, or exercise terms. `seriesCount()` reports the number of
 minted hour/strike offers for order book compatibility; it is not the slot count.
 `slotStartAt(index)` reads a scheduled hour before minting, while `slotStart(id)`,
-`slotEnd(id)`, `slotIndexOf(id)` and `strikePrice(id)` inspect minted offers.
+`slotEnd(id)`, `slotIndexOf(id)`, `strikePrice(id)`, and `akashRateScaled(id)`
+inspect minted offers.
+
+The first mint stores the Akash rate for the offer. Pricing uses 1 USDC per ACT
+and a reference block time of six seconds, or 600 blocks per hourly slot.
+`akashRateScaled` is the rate in uact per block multiplied by 1,000,000 and
+rounded down. A strike of 1 USDC produces a stored value of `1666666666`, which
+represents `1666.666666 uact/block`. The reference block count is a pricing
+assumption. Akash charges based on the blocks the lease actually runs.
 
 A version-6 order book accepts markets with no minted offers. Newly minted offers
 are announced by their market through `registerOffer`, which assigns a default
@@ -142,9 +150,17 @@ or order book escrow and can be burned by the provider after withdrawal from
 escrow. A seller with purchased and unsold units lists purchased units first.
 Exercise burns one purchased unit, escrows its strike, and assigns the oldest
 available sold unit in the queue. `claims(claimId)`
-returns the exerciser's Akash address and the assigned mint position's Akash
-provider address. Claim IDs are unique across markets in one registry.
+returns the exerciser's Akash address, the assigned mint position's Akash
+provider address, and the offer's stored `akashRateScaled`. Claim IDs are unique
+across markets in one registry.
 `claimMarket(claimId)` returns the market that stores the claim.
+On markets with version 12, the exerciser can call
+`bindDeployment(claimId, network, dseq, gseq, manifestHash)` once before the
+slot starts. Encode the Akash network ID as a null-padded UTF-8 bytes32 and
+use Akash's canonical manifest hash. The claim getter keeps its existing
+layout. Read the stored deployment through `deploymentBindings(claimId)`.
+`claimForDeployment(network, tenant, dseq, gseq)` on the registry provides the
+reverse lookup and ensures one group can only be bound to one claim.
 The assigned unit's collateral remains locked until the exerciser calls
 `confirmDelivery(claimId)` on the market after the delivery slot ends. This
 credits the provider's available vault balance and pays the escrowed strike

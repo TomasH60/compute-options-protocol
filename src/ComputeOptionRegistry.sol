@@ -34,6 +34,7 @@ contract ComputeOptionRegistry {
     mapping(bytes32 key => address option) public optionForTerms;
     mapping(address option => bool registered) public isOption;
     mapping(uint256 claimId => address market) public claimMarket;
+    mapping(bytes32 deploymentKey => uint256 claimId) private _deploymentClaims;
     address[] public options;
 
     /*//////////////////////////////////////////////////////////////
@@ -128,6 +129,24 @@ contract ComputeOptionRegistry {
         if (!isOption[msg.sender]) revert Errors.OptionNotRegistered();
         claimId = ++claimCount;
         claimMarket[claimId] = msg.sender;
+    }
+
+    /// @notice Reserves an Akash deployment group for its claim across all markets in this registry.
+    function reserveDeployment(uint256 claimId, bytes32 network, string calldata tenant, uint64 dseq, uint32 gseq)
+        external
+    {
+        if (claimMarket[claimId] != msg.sender) revert Errors.OptionNotRegistered();
+        bytes32 key = keccak256(abi.encode(network, tenant, dseq, gseq));
+        if (_deploymentClaims[key] != 0) revert Errors.DeploymentAlreadyBound();
+        _deploymentClaims[key] = claimId;
+    }
+
+    function claimForDeployment(bytes32 network, string calldata tenant, uint64 dseq, uint32 gseq)
+        external
+        view
+        returns (uint256)
+    {
+        return _deploymentClaims[keccak256(abi.encode(network, tenant, dseq, gseq))];
     }
 
     /*//////////////////////////////////////////////////////////////

@@ -23,6 +23,9 @@ error InvalidAkashProviderAddress();
 error ClaimNotFound(uint256 claimId);
 error DeliverySlotNotEnded();
 error DeliveryAlreadyConfirmed(uint256 claimId);
+error InvalidDeploymentBinding();
+error DeploymentAlreadyBound();
+error DeploymentBindingTooLate();
 
 /*//////////////////////////////////////////////////////////////
                       COMPUTE OPTION REGISTRY

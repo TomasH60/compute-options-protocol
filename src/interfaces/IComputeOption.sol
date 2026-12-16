@@ -29,6 +29,9 @@ interface IComputeOption is IERC1155MetadataURI, IOptionSaleSettlement {
     event OptionExercised(
         uint256 indexed claimId, uint256 indexed tokenId, address indexed exerciser, address provider
     );
+    event DeploymentBound(
+        uint256 indexed claimId, bytes32 indexed network, uint64 dseq, uint32 gseq, bytes32 manifestHash
+    );
 
     /**
      * @notice Returns the GPU model represented by this contract.
@@ -109,7 +112,8 @@ interface IComputeOption is IERC1155MetadataURI, IOptionSaleSettlement {
         );
 
     /**
-     * @notice Returns the provider assignment, held strike, and both Akash addresses for an exercised option.
+     * @notice Returns the provider assignment, held strike, both Akash addresses, and stored rate for an exercised option.
+     * @dev The Akash rate is in uact per block scaled by 1e6.
      */
     function claims(uint256 claimId)
         external
@@ -121,13 +125,17 @@ interface IComputeOption is IERC1155MetadataURI, IOptionSaleSettlement {
             uint256 positionId,
             uint256 strike,
             string memory akashTenantAddress,
-            string memory akashProviderAddress
+            string memory akashProviderAddress,
+            uint256 akashRateScaled
         );
 
     /**
      * @notice Returns the strike price in USDC base units for a token ID.
      */
     function strikePrice(uint256 tokenId) external view returns (uint256);
+
+    /// @notice Returns the immutable Akash rate in uact per block scaled by 1e6.
+    function akashRateScaled(uint256 tokenId) external view returns (uint256);
 
     /**
      * @notice Returns the UTC start of the given hourly slot.
@@ -178,4 +186,13 @@ interface IComputeOption is IERC1155MetadataURI, IOptionSaleSettlement {
      * @return claimId Exercise claim ID unique across the registry's markets.
      */
     function exercise(uint256 tokenId, string calldata akashTenantAddress) external returns (uint256 claimId);
+
+    /// @notice Binds an exercised claim to a deployment before its delivery slot starts.
+    /// @param network Akash chain ID encoded as a null-padded UTF-8 bytes32.
+    function bindDeployment(uint256 claimId, bytes32 network, uint64 dseq, uint32 gseq, bytes32 manifestHash) external;
+
+    function deploymentBindings(uint256 claimId)
+        external
+        view
+        returns (bytes32 network, uint64 dseq, uint32 gseq, bytes32 manifestHash);
 }
