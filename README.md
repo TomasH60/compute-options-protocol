@@ -148,10 +148,11 @@ delivery queue for that hour and strike. A resale or direct transfer carries
 the existing exercise balance. Unsold inventory stays in the provider wallet
 or order book escrow and can be burned by the provider after withdrawal from
 escrow. A seller with purchased and unsold units lists purchased units first.
-Exercise burns one purchased unit, escrows its strike, and assigns the oldest
-available sold unit in the queue. `claims(claimId)`
+Exercise burns one purchased unit and assigns the oldest available sold unit
+in the queue. The strike is a reference price for Akash lease billing.
+Exercise requires no USDC approval or transfer. `claims(claimId)`
 returns the exerciser's Akash address, the assigned mint position's Akash
-provider address, and the offer's stored `akashRateScaled`. Claim IDs are unique
+provider address, the reference strike, and the offer's stored `akashRateScaled`. Claim IDs are unique
 across markets in one registry.
 `claimMarket(claimId)` returns the market that stores the claim.
 On markets with version 12, the exerciser can call
@@ -163,8 +164,8 @@ layout. Read the stored deployment through `deploymentBindings(claimId)`.
 reverse lookup and ensures one group can only be bound to one claim.
 The assigned unit's collateral remains locked until the exerciser calls
 `confirmDelivery(claimId)` on the market after the delivery slot ends. This
-credits the provider's available vault balance and pays the escrowed strike
-to the provider. A claim can be confirmed once.
+credits the provider's available vault balance once per claim. Akash handles
+compute payments throughout the lease.
 
 A holder can call `burnOptions(market, tokenId, quantity)` on the registry to
 retire held options without exercising. Each burn releases the collateral

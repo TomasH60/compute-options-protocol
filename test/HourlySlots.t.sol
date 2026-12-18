@@ -96,9 +96,7 @@ contract HourlySlotsTest is Test {
         _fillSale(market, tokenId, 2);
         vm.stopPrank();
 
-        usdc.mint(BUYER, 2_000_000);
         vm.startPrank(BUYER);
-        usdc.approve(address(market), 2_000_000);
         uint256 firstClaim = market.exercise(tokenId, AKASH_TENANT);
         uint256 secondClaim = market.exercise(tokenId, AKASH_TENANT);
         vm.stopPrank();
@@ -128,9 +126,7 @@ contract HourlySlotsTest is Test {
         (uint256 tokenId,) = market.mintOptions(0, 1_000_000, 500_000, 3, AKASH_PROVIDER);
         _fillSale(market, tokenId, 3);
         vm.stopPrank();
-        usdc.mint(BUYER, 3_000_000);
         vm.startPrank(BUYER);
-        usdc.approve(address(market), 3_000_000);
         uint256 first = market.exercise(tokenId, AKASH_TENANT);
         uint256 second = market.exercise(tokenId, AKASH_TENANT);
         uint256 third = market.exercise(tokenId, AKASH_TENANT);
@@ -200,9 +196,7 @@ contract HourlySlotsTest is Test {
             assertEq(l1, 2_500_000);
             assertEq(l2, 1_500_000);
         }
-        usdc.mint(BUYER, 3_000_000);
         vm.startPrank(BUYER);
-        usdc.approve(address(market), 3_000_000);
         uint256 claim = market.exercise(low, AKASH_TENANT);
         (,,, uint256 position, uint256 strike, string memory tenant,, uint256 rate) = market.claims(claim);
         assertEq(tenant, AKASH_TENANT);
@@ -245,10 +239,8 @@ contract HourlySlotsTest is Test {
         assertEq(vault.lockedBalance(PROVIDER), 500_000);
         assertEq(vault.totalLockedPremiums(), 500_000);
 
-        usdc.mint(PROVIDER, 1_000_000);
         vm.startPrank(PROVIDER);
         vault.withdraw(1_500_000);
-        usdc.approve(address(market), 1_000_000);
         vm.expectRevert(abi.encodeWithSelector(Errors.InsufficientExercisableOptions.selector, id, 0, 1));
         market.exercise(id, AKASH_TENANT);
         vm.stopPrank();
@@ -282,16 +274,18 @@ contract HourlySlotsTest is Test {
         vault.withdraw(1_000_000);
         vm.stopPrank();
 
-        usdc.mint(BUYER, 1_000_000);
         vm.startPrank(BUYER);
-        usdc.approve(address(market), 1_000_000);
+        assertEq(usdc.balanceOf(BUYER), 0);
+        assertEq(usdc.allowance(BUYER, address(market)), 0);
         uint256 claimId = market.exercise(id, AKASH_TENANT);
+        assertEq(usdc.balanceOf(BUYER), 0);
+        assertEq(usdc.balanceOf(PROVIDER), 1_000_000);
         vm.expectRevert(Errors.DeliverySlotNotEnded.selector);
         market.confirmDelivery(claimId);
         vm.stopPrank();
         assertEq(vault.availableBalance(PROVIDER), 0);
         assertEq(vault.lockedBalance(PROVIDER), 4_000_000);
-        assertEq(usdc.balanceOf(address(market)), 1_000_000);
+        assertEq(usdc.balanceOf(address(market)), 0);
 
         vm.warp(13_600);
         vm.prank(PROVIDER);
@@ -310,7 +304,8 @@ contract HourlySlotsTest is Test {
         assertEq(vault.lockedBalance(PROVIDER), 3_500_000);
         assertEq(vault.totalLockedPremiums(), 3_500_000);
         assertEq(usdc.balanceOf(address(market)), 0);
-        assertEq(usdc.balanceOf(PROVIDER), 2_000_000);
+        assertEq(usdc.balanceOf(PROVIDER), 1_000_000);
+        assertEq(vault.availableBalance(PROVIDER), 500_000);
         vm.prank(PROVIDER);
         vault.withdraw(500_000);
     }
@@ -353,10 +348,7 @@ contract HourlySlotsTest is Test {
         _fillSale(secondMarket, secondToken, 1);
         vm.stopPrank();
 
-        usdc.mint(BUYER, 2_000_000);
         vm.startPrank(BUYER);
-        usdc.approve(address(market), 1_000_000);
-        usdc.approve(address(secondMarket), 1_000_000);
         uint256 firstClaim = market.exercise(firstToken, AKASH_TENANT);
         uint256 secondClaim = secondMarket.exercise(secondToken, AKASH_TENANT);
         vm.stopPrank();
@@ -370,7 +362,7 @@ contract HourlySlotsTest is Test {
         assertEq(provider, PROVIDER);
     }
 
-    function testInvalidAkashAddressLeavesOptionAndEscrowUntouched() public {
+    function testInvalidAkashAddressLeavesOptionAndPositionUntouched() public {
         fund(500_000);
         vm.startPrank(PROVIDER);
         (uint256 id, uint256 positionId) = market.mintOptions(0, 1_000_000, 500_000, 1, AKASH_PROVIDER);
@@ -379,7 +371,6 @@ contract HourlySlotsTest is Test {
         usdc.mint(BUYER, 1_000_000);
 
         vm.startPrank(BUYER);
-        usdc.approve(address(market), 1_000_000);
         vm.expectRevert(Errors.InvalidAkashTenantAddress.selector);
         market.exercise(id, "");
         vm.expectRevert(Errors.InvalidAkashTenantAddress.selector);

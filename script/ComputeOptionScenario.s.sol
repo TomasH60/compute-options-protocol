@@ -35,11 +35,10 @@ abstract contract ComputeOptionScenario is Script {
         book.fillSale(market, BUYER, tokenId, 1);
         vm.stopPrank();
         require(coin.balanceOf(PROVIDER) == 0, "provider funds were not deposited");
-        coin.mint(BUYER, STRIKE + PREMIUM);
+        coin.mint(BUYER, PREMIUM);
         vm.startPrank(BUYER);
         coin.transfer(PROVIDER, PREMIUM);
         if (exerciseOption) {
-            coin.approve(address(market), STRIKE);
             market.exercise(tokenId, AKASH_TENANT);
         }
         vm.stopPrank();

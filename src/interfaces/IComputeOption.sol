@@ -79,7 +79,7 @@ interface IComputeOption is IERC1155MetadataURI, IOptionSaleSettlement {
     function creator() external view returns (address);
 
     /**
-     * @notice Returns the USDC token used for strike prices and order book quotes.
+     * @notice Returns the USDC quote token checked by the order book during market registration.
      */
     function paymentToken() external view returns (address);
 
@@ -112,7 +112,7 @@ interface IComputeOption is IERC1155MetadataURI, IOptionSaleSettlement {
         );
 
     /**
-     * @notice Returns the provider assignment, held strike, both Akash addresses, and stored rate for an exercised option.
+     * @notice Returns the provider assignment, reference strike, both Akash addresses, and stored rate for an exercised option.
      * @dev The Akash rate is in uact per block scaled by 1e6.
      */
     function claims(uint256 claimId)
@@ -130,7 +130,7 @@ interface IComputeOption is IERC1155MetadataURI, IOptionSaleSettlement {
         );
 
     /**
-     * @notice Returns the strike price in USDC base units for a token ID.
+     * @notice Returns the reference strike in USDC base units used to derive the Akash lease rate.
      */
     function strikePrice(uint256 tokenId) external view returns (uint256);
 
@@ -164,7 +164,7 @@ interface IComputeOption is IERC1155MetadataURI, IOptionSaleSettlement {
     /**
      * @notice Mints options with a fixed strike and a provider's initial sale premium.
      * @param slotIndex Scheduled delivery hour.
-     * @param strike Exercise price per option; later mints cannot alter existing balances' terms.
+     * @param strike Reference price per slot for Akash billing; later mints cannot alter existing balances' terms.
      * @param premium Premium per option; units times this amount is locked from the provider vault balance. Actual sales use order book prices.
      * @param units Number of matching configurations offered in parallel during this hour.
      * @param akashProviderAddress Public address of the Akash provider for this mint position.
@@ -180,7 +180,7 @@ interface IComputeOption is IERC1155MetadataURI, IOptionSaleSettlement {
     ) external returns (uint256 tokenId, uint256 positionId);
 
     /**
-     * @notice Burns one purchased option, holds its USDC strike, and assigns an unclaimed sold unit.
+     * @notice Burns one purchased option and assigns a sold unit without collecting the strike on the EVM.
      * @param tokenId Hourly slot to exercise before its deadline.
      * @param akashTenantAddress Public Akash wallet address for the deployment.
      * @return claimId Exercise claim ID unique across the registry's markets.

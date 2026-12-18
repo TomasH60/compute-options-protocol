@@ -3,8 +3,6 @@ pragma solidity ^0.8.24;
 
 import {ERC1155} from "@openzeppelin/contracts/token/ERC1155/ERC1155.sol";
 import {ERC1155Utils} from "@openzeppelin/contracts/token/ERC1155/utils/ERC1155Utils.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
@@ -26,8 +24,6 @@ interface IOptionRegistry {
  * @dev Each token ID fixes an hourly slot and strike chosen at minting; quantities represent parallel configurations.
  */
 contract ComputeOption is ERC1155, IComputeOption, ReentrancyGuard {
-    using SafeERC20 for IERC20;
-
     /*//////////////////////////////////////////////////////////////
                                 CONSTANTS
     //////////////////////////////////////////////////////////////*/
@@ -122,7 +118,7 @@ contract ComputeOption is ERC1155, IComputeOption, ReentrancyGuard {
      * @param grade_ Supporting compute grade.
      * @param expiry_ Shared exercise expiry before every delivery slot.
      * @param creator_ Account that created the option market.
-     * @param usdc_ USDC token used for strike prices and order book quotes.
+     * @param usdc_ Quote token checked by the order book during market registration.
      * @param vault_ Vault authorized to lock provider USDC for this market.
      * @param slotStarts_ Strictly increasing, nonoverlapping starts for one-hour slots after expiry.
      * @param metadataUri_ ERC-1155 metadata URI, optionally containing `{id}`.
@@ -421,12 +417,7 @@ contract ComputeOption is ERC1155, IComputeOption, ReentrancyGuard {
         MintPosition storage position = mintPositions[positionId];
         position.assignedUnits += 1;
 
-        uint256 strike = _terms[tokenId].strike;
         _burn(msg.sender, tokenId, 1);
-        IERC20 payment = IERC20(USDC);
-        uint256 balanceBefore = payment.balanceOf(address(this));
-        payment.safeTransferFrom(msg.sender, address(this), strike);
-        if (payment.balanceOf(address(this)) - balanceBefore != strike) revert Errors.UnsupportedTokenBehavior();
 
         claimId = IOptionRegistry(REGISTRY).allocateClaimId();
         claims[claimId] = Claim({
@@ -434,7 +425,7 @@ contract ComputeOption is ERC1155, IComputeOption, ReentrancyGuard {
             provider: position.provider,
             tokenId: tokenId,
             positionId: positionId,
-            strike: strike,
+            strike: _terms[tokenId].strike,
             akashTenantAddress: akashTenantAddress,
             akashProviderAddress: position.akashProviderAddress,
             akashRateScaled: _terms[tokenId].akashRateScaled
@@ -533,7 +524,7 @@ contract ComputeOption is ERC1155, IComputeOption, ReentrancyGuard {
     }
 
     /// @notice The exerciser confirms successful delivery after the slot ends.
-    /// @dev Releases one unit of mint collateral and pays the claim's escrowed strike.
+    /// @dev Releases one unit of mint collateral. Akash handles all compute payments.
     function confirmDelivery(uint256 claimId) external nonReentrant {
         Claim storage claim = claims[claimId];
         if (claim.exerciser == address(0)) revert Errors.ClaimNotFound(claimId);
@@ -543,7 +534,6 @@ contract ComputeOption is ERC1155, IComputeOption, ReentrancyGuard {
 
         deliveryConfirmed[claimId] = true;
         VAULT.releasePremium(claim.positionId, mintPositions[claim.positionId].initialPremium);
-        IERC20(USDC).safeTransfer(claim.provider, claim.strike);
         emit DeliveryConfirmed(claimId, claim.provider);
     }
 
